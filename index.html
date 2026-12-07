@@ -176,6 +176,8 @@ button.pill{border:0;cursor:pointer;max-width:46vw;overflow:hidden;text-overflow
 .sc b{font-family:var(--f-num);color:var(--ink);font-size:13px}
 .rm textarea{min-height:120px;font-family:var(--f-body);font-size:14.5px;line-height:1.7;background:var(--bg)}
 .rm .ft{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.progress .bytes{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+.progress .bytes input{width:84px;padding:6px 8px;font-size:14px;text-align:right}
 .rm .ft .cnt{font-size:12px;color:var(--muted);flex:1;min-width:0}
 .rm .ft .cnt.over{color:var(--bad);font-weight:600}
 .rm .ft .cnt.warn{color:var(--warn);font-weight:600}
@@ -845,8 +847,9 @@ function taskSheet(s) {
 
 /* ───────── 교과세특 ───────── */
 // 기재요령: 체육 교과는 성취수준의 특성, 실기능력, 교과적성, 학습활동 참여도 및 태도를 문장으로 입력.
-// 명사형 어미로 종결, 특수문자 지양. 자동 문장은 1,000Byte 안으로 맞춤(NEIS 한도 1,500Byte, 한글 3B, 영문·숫자·엔터 1B).
-const RM_BYTES = 1000, RM_MAX_BYTES = 1500;
+// 명사형 어미로 종결, 특수문자 지양. 자동 문장은 반별 목표 바이트(기본 1,000Byte) 안으로 맞춤(NEIS 한도 1,500Byte, 한글 3B, 영문·숫자·엔터 1B).
+const RM_BYTES = 1000, RM_MIN_BYTES = 100, RM_MAX_BYTES = 1500;
+const rmLimit = c => { const v = Math.round(+(c && c.rmBytes)); return v >= RM_MIN_BYTES && v <= RM_MAX_BYTES ? v : RM_BYTES; };
 const PHR = {
   g1a: {
     intro: [
@@ -1289,14 +1292,14 @@ function memoParts(memo) {
   return String(memo || "").split(/\n+/).map(x => x.trim()).filter(Boolean)
     .map(x => ({ t: /[.!?]$/.test(x) ? x : x + ".", pri: 0 }));
 }
-// 메모는 마무리 문장 앞에 넣고, 1,000Byte를 넘으면 우선순위가 낮은 문장부터 뺌 (메모는 빼지 않음)
-function assemble(parts, memo) {
+// 메모는 마무리 문장 앞에 넣고, 목표 바이트를 넘으면 우선순위가 낮은 문장부터 뺌 (메모는 빼지 않음)
+function assemble(parts, memo, limit = RM_BYTES) {
   const list = (parts || []).filter(x => !x.close);
   const close = (parts || []).filter(x => x.close);
   const all = list.concat(memoParts(memo), close);
   const join = () => all.map(x => x.t).join(" ");
   let text = join();
-  while (neisBytes(text) > RM_BYTES) {
+  while (neisBytes(text) > limit) {
     let k = -1; all.forEach((x, i) => { if (x.pri > 0 && (k < 0 || x.pri >= all[k].pri)) k = i; });
     if (k < 0) break;
     all.splice(k, 1); text = join();
@@ -1380,16 +1383,16 @@ function remarkOf(c, st) {
   const rm = (c.remarks || {})[st.id] || {};
   const base = { memo: rm.memo || "" };
   if (isEdited(rm)) return { ...base, text: rm.text || "", edited: true, stale: !!rm.sig && rm.sig !== sigOf(c, st) };
-  return { ...base, text: assemble(rm.parts, rm.memo), edited: false };
+  return { ...base, text: assemble(rm.parts, rm.memo, rmLimit(c)), edited: false };
 }
 
 function memoStatus(st, r) {
   if (r.edited && r.memo.trim()) return `<span class="hint">직접 고친 문장에는 메모가 자동으로 들어가지 않아요. ‘다시 만들기’를 누르면 메모를 넣어 새로 만들어요.</span>`;
   return `<span class="hint">메모는 세특 끝맺음 문장 앞에 그대로 들어가요. ‘~함’, ‘~보임’처럼 명사형으로 적어 주세요.</span>`;
 }
-function countText(text) {
+function countText(text, limit = RM_BYTES) {
   const b = neisBytes(text);
-  return { html: `${text.length}자 · ${b.toLocaleString()} / ${RM_BYTES.toLocaleString()}Byte`, cls: b > RM_MAX_BYTES ? "cnt over" : b > RM_BYTES ? "cnt warn" : "cnt" };
+  return { html: `${text.length}자 · ${b.toLocaleString()} / ${limit.toLocaleString()}Byte`, cls: b > RM_MAX_BYTES ? "cnt over" : b > limit ? "cnt warn" : "cnt" };
 }
 function scoreChips(c, st) {
   const parts = evalsOf(c).map(ev => {
@@ -1411,7 +1414,7 @@ function remarksView(c) {
   const dupS = [...seen.values()].filter(n => n > 1).reduce((a, b) => a + b, 0);
   const cards = studs.map((st, i) => {
     const { text, edited, stale, memo } = texts[i];
-    const cnt = countText(text);
+    const cnt = countText(text, rmLimit(c));
     return `<article class="rm">
       <div class="hd"><span class="no">${esc(st.no)}</span><span class="nm">${esc(st.name)}</span>${edited ? `<span class="tag">직접 수정</span>` : ""}${stale ? `<span class="tag">점수 바뀜</span>` : ""}<div class="scores">${scoreChips(c, st)}</div></div>
       <div class="field"><label for="mm-${st.id}">관찰 메모</label>
@@ -1425,9 +1428,9 @@ function remarksView(c) {
     </article>`;
   }).join("");
   const dupInfo = allS ? `겹치는 문장 ${Math.round(dupS / allS * 100)}%` : "";
-  return `<div class="progress"><span>${esc(c.name)} · ${studs.length}명 · 과목: 체육${dupInfo ? ` · ${dupInfo}` : ""}</span><span class="actions" style="margin:0"><button class="btn" data-act="rm-regenall">반 전체 다시 만들기</button><button class="btn" data-act="rm-copyall">반 전체 복사</button></span></div>
+  return `<div class="progress"><span>${esc(c.name)} · ${studs.length}명 · 과목: 체육${dupInfo ? ` · ${dupInfo}` : ""}</span><span class="actions" style="margin:0"><label class="bytes" for="rmlimit">목표 <input type="number" id="rmlimit" class="txt" inputmode="numeric" min="${RM_MIN_BYTES}" max="${RM_MAX_BYTES}" step="50" value="${rmLimit(c)}"> Byte</label><button class="btn" data-act="rm-regenall">반 전체 다시 만들기</button><button class="btn" data-act="rm-copyall">반 전체 복사</button></span></div>
     <div class="rmcards">${cards || `<p class="muted">학생이 없어요.</p>`}</div>
-    <p class="note-box">문장은 수행평가 항목별 점수 수준(상·중·하)에 맞춰 평가계획의 성취기준을 바탕으로 만들고, 같은 반 학생끼리 가장 적게 쓰인 문장을 골라 겹침을 줄여요. 기재요령에 따라 명사형 어미로 끝내고 1,000Byte 안으로 맞춥니다(NEIS 한도 1,500Byte). 관찰 메모는 줄이지 않고 그대로 들어가요. 직접 고친 문장은 그대로 저장돼요. NEIS에 넣기 전에 학생의 실제 모습과 맞는지 꼭 확인하세요.</p>`;
+    <p class="note-box">문장은 수행평가 항목별 점수 수준(상·중·하)에 맞춰 평가계획의 성취기준을 바탕으로 만들고, 같은 반 학생끼리 가장 적게 쓰인 문장을 골라 겹침을 줄여요. 기재요령에 따라 명사형 어미로 끝내고 위에서 정한 목표 바이트(기본 1,000Byte, ${RM_MIN_BYTES}~${RM_MAX_BYTES.toLocaleString()}Byte) 안으로 맞춥니다(NEIS 한도 1,500Byte). 메모가 길면 목표를 넘을 수 있어요. 관찰 메모는 줄이지 않고 그대로 들어가요. 직접 고친 문장은 그대로 저장돼요. NEIS에 넣기 전에 학생의 실제 모습과 맞는지 꼭 확인하세요.</p>`;
 }
 
 /* ───────── 시트(모달) ───────── */
@@ -1795,7 +1798,7 @@ document.addEventListener("input", e => {
     c.remarks[sid] = { ...(c.remarks[sid] || {}), auto: false, text: el.value, sig: sigOf(c, st) };
     persist(c.id);
     const cnt = document.getElementById("rc-" + sid);
-    if (cnt) { const k = countText(el.value); cnt.textContent = k.html; cnt.className = k.cls; }
+    if (cnt) { const k = countText(el.value, rmLimit(c)); cnt.textContent = k.html; cnt.className = k.cls; }
   } else if (el.id && el.id.startsWith("mm-")) {
     const c = cls(); if (!c) return;
     const sid = el.dataset.sid;
@@ -1804,9 +1807,9 @@ document.addEventListener("input", e => {
     const rm = c.remarks[sid] = { ...(c.remarks[sid] || {}), memo: el.value };
     persist(c.id);
     if (!isEdited(rm)) {
-      const text = assemble(rm.parts, rm.memo);
+      const text = assemble(rm.parts, rm.memo, rmLimit(c));
       const ta = document.getElementById("rm-" + sid); if (ta) ta.value = text;
-      const cnt = document.getElementById("rc-" + sid); if (cnt) { const k = countText(text); cnt.textContent = k.html; cnt.className = k.cls; }
+      const cnt = document.getElementById("rc-" + sid); if (cnt) { const k = countText(text, rmLimit(c)); cnt.textContent = k.html; cnt.className = k.cls; }
     }
   } else if (el.id === "f-text" && S.sheet) {
     S.sheet.text = el.value;
@@ -1820,6 +1823,12 @@ document.addEventListener("change", async e => {
     const t = (S.tasks.items || []).find(x => x.id === el.dataset.tid); if (!t) return;
     t.done = el.checked; t.doneAt = el.checked ? Date.now() : null;
     persist(TASKS); render(); toast(el.checked ? "완료한 업무로 옮겼어요." : "진행중으로 되돌렸어요."); return;
+  }
+  if (el.id === "rmlimit") {
+    const c = cls(); if (!c) return;
+    const v = Math.round(+el.value);
+    if (!(v >= RM_MIN_BYTES && v <= RM_MAX_BYTES)) { el.value = rmLimit(c); toast(`${RM_MIN_BYTES}~${RM_MAX_BYTES.toLocaleString()}Byte 사이로 입력하세요.`); return; }
+    c.rmBytes = v; persist(c.id); render(); toast(`목표를 ${v.toLocaleString()}Byte로 바꿨어요.`); return;
   }
   if (el.id === "absent") { const c = cls(); setAbsent(c, el.dataset.sid, curEval(c), el.checked); render(); return; }
   if (el.id === "f-grade" && S.sheet) { S.sheet.grade = +el.value; render(); return; }
