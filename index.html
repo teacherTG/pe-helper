@@ -413,6 +413,7 @@ async function sheetLoad() {
   for (const id of Object.keys(next)) if (!S.dirty.has(id)) S.classes[id] = next[id];
   for (const id of Object.keys(S.classes)) if (!next[id] && !S.dirty.has(id)) delete S.classes[id];
   if (tasks && !S.dirty.has(TASKS)) S.tasks = { items: [], ...tasks };
+  return { hasTasks: !!tasks };
 }
 // 시트에서 사람이 보기 좋은 표 (반별 점수와 세특, 업무 목록)
 function sheetView(id) {
@@ -426,6 +427,22 @@ function sheetView(id) {
   return { name: c.name, rows: [[...h, "관찰 메모", "교과세특"], ...rows.map((r, i) => { const st = c.students[i]; const rm = remarkOf(c, st); return [...r, rm.memo, rm.text]; })] };
 }
 
+// 시트에 처음 연결할 때, 이 브라우저에만 있던 반과 업무를 시트로 올릴지 물어봄 (시트에 이미 있는 반은 건드리지 않음)
+function offerUpload(sheetHasTasks) {
+  const local = ls.get(LS_DATA) || {}, ltasks = ls.get(LS_TASKS) || { items: [] };
+  const missing = Object.values(local).filter(c => c && c.id && c.grade && !S.classes[c.id]);
+  const taskUp = (ltasks.items || []).length > 0 && !sheetHasTasks;
+  if (!missing.length && !taskUp) return null;
+  const what = [missing.length ? `반 ${missing.length}개(${missing.map(c => c.name).join(", ")})` : "", taskUp ? `업무 ${ltasks.items.length}개` : ""].filter(Boolean).join("와 ");
+  return { type: "confirm", tone: "primary", title: "이 브라우저 데이터 올리기",
+    body: `이 브라우저에만 저장된 ${what}가 있어요. 구글 시트로 올리면 다른 브라우저와 기기에서도 볼 수 있어요.`,
+    yes: "시트로 올리기",
+    run: () => {
+      missing.forEach(c => { S.classes[c.id] = c; persist(c.id); });
+      if (taskUp) { S.tasks = { items: [], ...ltasks }; persist(TASKS); }
+      toast("시트로 올리고 있어요. 잠시 뒤 저장 완료가 표시돼요.");
+    } };
+}
 async function initStore() {
   if (!inClaude() && apiCfg()) {
     S.mode = "sheet";
@@ -1639,7 +1656,7 @@ function manageSheet() {
 }
 function confirmSheet(s) {
   return `<div class="sh-head"><h3>${esc(s.title)}</h3></div><div class="sh-body"><p style="margin:0">${esc(s.body)}</p></div>
-    <div class="sh-foot"><span class="sp"></span><button class="btn" data-act="close">취소</button><button class="btn danger" data-act="confirm-yes">${esc(s.yes)}</button></div>`;
+    <div class="sh-foot"><span class="sp"></span><button class="btn" data-act="close">취소</button><button class="btn ${s.tone || "danger"}" data-act="confirm-yes">${esc(s.yes)}</button></div>`;
 }
 function copySheet(s) {
   return `<div class="sh-head"><h3>복사하기</h3><button class="iconbtn" data-act="close">닫기</button></div>
@@ -1959,8 +1976,8 @@ document.addEventListener("click", async e => {
         await apiCall("ping", {}, cfg);
         ls.set(LS_API, cfg);
         S.mode = "sheet"; S.saveErr = null;
-        await sheetLoad();
-        S.sheet = null; render(); toast("구글 시트에 연결했어요.");
+        const { hasTasks } = await sheetLoad();
+        S.sheet = offerUpload(hasTasks); render(); toast("구글 시트에 연결했어요.");
       } catch (e) { S.sheet = { type: "conn", msg: e.message, ok: false }; render(); }
       break;
     }
